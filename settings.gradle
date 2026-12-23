@@ -4,4 +4,4 @@ pluginManagement {
     }
 }
 
-rootProject.name = 'visual_keybinder'
+rootProject.name = 'raws_visual_keybinder'
