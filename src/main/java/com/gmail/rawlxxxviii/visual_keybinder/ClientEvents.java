@@ -1,164 +1,96 @@
 package com.gmail.rawlxxxviii.visual_keybinder;
 
+import com.gmail.rawlxxxviii.visual_keybinder.config.ClientConfig;
 import com.gmail.rawlxxxviii.visual_keybinder.screen.AlternativeKeybindScreen;
 import com.gmail.rawlxxxviii.visual_keybinder.util.FileUtil;
-import net.minecraft.ChatFormatting;
+import com.mojang.logging.LogUtils;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.AbstractWidget;
+import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.ImageButton;
+import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.components.WidgetSprites;
-import net.minecraft.client.gui.components.events.ContainerEventHandler;
-import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.screens.options.controls.ControlsScreen;
-import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
-import net.minecraft.resources.ResourceLocation;
+import net.minecraft.resources.Identifier;
 import net.neoforged.api.distmarker.Dist;
-import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.ScreenEvent;
-import net.neoforged.neoforge.event.tick.PlayerTickEvent;
 
 import java.io.IOException;
-import java.util.ArrayList;
-import java.util.List;
 
-@EventBusSubscriber(Dist.CLIENT)
+@EventBusSubscriber(modid = VisualKeybinderMod.MODID, value = Dist.CLIENT)
 public class ClientEvents {
+    private static boolean initialized;
+    private static final WidgetSprites BUTTON_SPRITES = new WidgetSprites(
+            Identifier.fromNamespaceAndPath(VisualKeybinderMod.MODID, "icon"),
+            Identifier.fromNamespaceAndPath(VisualKeybinderMod.MODID, "icon_highlighted"));
+    private static final Component BUTTON_TITLE = Component.translatable("vk.title");
 
     @SubscribeEvent
     public static void onScreenInit(ScreenEvent.Init.Post event) {
-        if (event.getScreen() instanceof ControlsScreen controlsScreen) {
+        if (!(event.getScreen() instanceof ControlsScreen screen)) return;
+        var button = new ControlsButton(b ->
+                Minecraft.getInstance().gui.setScreen(new AlternativeKeybindScreen(screen)), BUTTON_TITLE);
+        button.reposition(screen);
+        button.setTooltip(Tooltip.create(BUTTON_TITLE));
+        event.addListener(button);
+    }
 
-            WidgetSprites buttonSprites = new WidgetSprites(
-                    ResourceLocation.fromNamespaceAndPath("visual_keybinder", "icon"),
-                    ResourceLocation.fromNamespaceAndPath("visual_keybinder", "icon_highlighted")
-            );
+    /**
+     * The Controls screen repositions its own widgets on resize but does not know about the
+     * button added through the init event. Re-clamp it every frame so configured offsets can
+     * never leave it outside the visible screen after the window shrinks.
+     */
+    @SubscribeEvent
+    public static void onScreenRender(ScreenEvent.Render.Pre event) {
+        if (!(event.getScreen() instanceof ControlsScreen screen)) return;
+        for (var child : screen.children()) {
+            if (child instanceof ControlsButton button) button.reposition(screen);
+        }
+    }
 
-            ImageButton visualKeybinderButton = new ImageButton(
-                    0, 0,
-                    27, 20,
-                    buttonSprites,
-                    btn -> {
-                        Minecraft.getInstance().setScreen(new AlternativeKeybindScreen(controlsScreen, Minecraft.getInstance().options));
-                    }
-            ) {
-                // THE CACHE: Stores the target so we don't have to search for it every frame!
-                private AbstractWidget cachedTarget = null;
-                private boolean hasSearched = false;
-
-                @Override
-                public void renderWidget(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
-
-                    // 1. Only run the heavy folder-digging search ONCE.
-                    if (!hasSearched) {
-                        List<AbstractWidget> allWidgets = new ArrayList<>();
-                        harvestAllWidgets(controlsScreen.children(), allWidgets);
-
-                        for (AbstractWidget widget : allWidgets) {
-                            if (widget.getX() >= controlsScreen.width / 2 && widget.getWidth() >= 100) {
-                                if (cachedTarget == null || widget.getY() < cachedTarget.getY()) {
-                                    cachedTarget = widget;
-                                }
-                            }
-                        }
-                        hasSearched = true; // Lock the door!
-                    }
-
-                    // 2. Read the coordinates directly from our saved cache memory
-                    if (cachedTarget != null) {
-                        this.setX(cachedTarget.getX() + cachedTarget.getWidth() + 16);
-                        this.setY(cachedTarget.getY());
-                    } else {
-                        // Fallback corner
-                        this.setX(10);
-                        this.setY(10);
-                    }
-
-                    super.renderWidget(guiGraphics, mouseX, mouseY, partialTick);
+    @SubscribeEvent
+    public static void tick(ClientTickEvent.Post event) {
+        var client = Minecraft.getInstance();
+        if (!initialized) {
+            initialized = true;
+            FileUtil.initialize(client.options);
+        }
+        if (client.player == null || client.gui.screen() != null) return;
+        if (KeyBinding.open.consumeClick()) {
+            client.gui.setScreen(new AlternativeKeybindScreen(null));
+            return;
+        }
+        for (int i = 0; i < KeyBinding.presets.length; i++) {
+            if (!KeyBinding.presets[i].consumeClick()) continue;
+            try {
+                var names = FileUtil.presets();
+                if (i >= names.size()) {
+                    client.player.sendOverlayMessage(Component.translatable("vk.missing", i + 1));
+                    return;
                 }
-            };
-
-            event.addListener(visualKeybinderButton);
-        }
-    }
-
-    // The Harvester: Rips open every layout folder to find the widgets
-    private static void harvestAllWidgets(Iterable<? extends GuiEventListener> elements, List<AbstractWidget> bucket) {
-        for (GuiEventListener element : elements) {
-            if (element instanceof AbstractWidget widget) {
-                bucket.add(widget);
+                String name = names.get(i);
+                FileUtil.load(client.options, name);
+                client.player.sendOverlayMessage(Component.translatable("vk.loaded", name));
+            } catch (IOException ex) {
+                LogUtils.getLogger().warn("Cannot switch preset", ex);
+                client.player.sendOverlayMessage(Component.translatable("vk.error"));
             }
-            if (element instanceof ContainerEventHandler container) {
-                harvestAllWidgets(container.children(), bucket);
-            }
-        }
-    }
-
-    @SubscribeEvent(priority = EventPriority.LOWEST)
-    public static void onClientPlayerTick(PlayerTickEvent.Post event) {
-        if (event.getEntity() instanceof LocalPlayer) {
-
-            if (KeyBinding.OPEN_SCREEN.consumeClick()) {
-                Minecraft.getInstance().setScreen(new AlternativeKeybindScreen(null, Minecraft.getInstance().options));
-            }
-            if (KeyBinding.SWITCH_TO_PRESET_1.consumeClick()) {
-                loadPreset(0);
-            }
-            if (KeyBinding.SWITCH_TO_PRESET_2.consumeClick()) {
-                loadPreset(1);
-            }
-            if (KeyBinding.SWITCH_TO_PRESET_3.consumeClick()) {
-                loadPreset(2);
-            }
-            if (KeyBinding.SWITCH_TO_PRESET_4.consumeClick()) {
-                loadPreset(3);
-            }
-            if (KeyBinding.SWITCH_TO_PRESET_5.consumeClick()) {
-                loadPreset(4);
-            }
-
-
-        }
-    }
-    private static void loadPreset(int index){
-        if(index < 0){
             return;
         }
-        var presets = FileUtil.getPresets();
-        if(presets == null || presets.size() <= index ){
-            displayClientMessage(Component.translatable("raws_visual_keybinder.action_result_message.failed_to_get_presets", index + 1));
-            return;
-        }
-
-        var preset = presets.get(index);
-        try {
-            displayClientMessage(
-                    Component.translatable("raws_visual_keybinder.action_result_message.preset_loaded", preset.getName())
-                            .withStyle(ChatFormatting.GREEN)
-            );
-            FileUtil.loadPreset(Minecraft.getInstance().options, preset.getName());
-        } catch (IOException e) {
-            displayClientMessage(
-                    Component.translatable("raws_visual_keybinder.action_result_message.loading_preset_failed", preset.getName())
-                            .withStyle(ChatFormatting.DARK_RED)
-            );
-            throw new RuntimeException(e);
-        }
-
-
     }
 
-    private static void displayClientMessage(Component messageComponent){
-
-        var localPlayer = Minecraft.getInstance().player;
-        if(localPlayer == null){
-            return;
+    private static final class ControlsButton extends ImageButton {
+        ControlsButton(Button.OnPress onPress, Component message) {
+            super(27, 20, BUTTON_SPRITES, onPress, message);
         }
-        localPlayer.displayClientMessage(messageComponent,true);
 
+        void reposition(ControlsScreen screen) {
+            int x = Math.clamp(8 + ClientConfig.menuButtonOffsetX.get(), 0, screen.width - 27);
+            int y = Math.clamp(6 + ClientConfig.menuButtonOffsetY.get(), 0, screen.height - 20);
+            if (getX() != x || getY() != y) setPosition(x, y);
+        }
     }
-
 }

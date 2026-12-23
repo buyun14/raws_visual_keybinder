@@ -1,257 +1,159 @@
 package com.gmail.rawlxxxviii.visual_keybinder.screen;
 
-import com.gmail.rawlxxxviii.visual_keybinder.ui_list.KeyPresetOptionsList;
-import com.gmail.rawlxxxviii.visual_keybinder.KeybindingPreset;
 import com.gmail.rawlxxxviii.visual_keybinder.util.FileUtil;
-import com.mojang.blaze3d.platform.InputConstants;
-import com.mojang.blaze3d.vertex.PoseStack;
-import net.minecraft.client.KeyMapping;
-import net.minecraft.client.Options;
-import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.EditBox;
-import net.minecraft.client.gui.components.events.GuiEventListener;
+import com.mojang.logging.LogUtils;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.client.gui.screens.options.OptionsSubScreen;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
-import net.neoforged.neoforge.client.settings.KeyModifier;
 
-import javax.annotation.Nullable;
-import java.awt.*;
+import java.io.IOException;
 
-public class PresetsScreen extends OptionsSubScreen {
+class PresetsScreen extends PagedScreen {
+    private static final int ACTIVE_COLOR = 0xff53dfff;
+    private static final int SUCCESS_COLOR = 0xff91e6b5;
+    private static final int ERROR_COLOR = 0xffff8080;
 
+    private String draft = "";
+    private Component status = CommonComponents.EMPTY;
+    private int statusColor = SUCCESS_COLOR;
+    private boolean empty;
 
-    private EditBox newPresetNameEditBox;
-    private Button saveNewPresetButton;
-
-    private com.gmail.rawlxxxviii.visual_keybinder.ui_list.KeyPresetOptionsList KeyPresetOptionsList;
-
-    public PresetsScreen(Screen screen, Options options) {
-        super(screen, options, Component.literal("Keybinding presets"));
-    }
-
-    @Override
-    protected void renderBlurredBackground(float partialTick) {
-    }
-
-    @Override
-    protected void repositionElements() {
-        this.rebuildWidgets();
+    PresetsScreen(Screen parent) {
+        super(parent, "presets");
     }
 
     @Override
     protected void init() {
+        int left = Math.max(6, (width - 520) / 2);
+        int right = width - left;
+        int listWidth = right - left;
 
-        int uiWidth = 400;
-        int uiLeft = width / 2 - uiWidth / 2;
-        int uiRight = uiLeft + width;
-        int uiTop = 40;
-        int bottomPadding = 50;
-        int uiHeight = height - uiTop - bottomPadding;
-        int uiBottom = uiTop + uiHeight;
+        var saveNew = button(right - 80, 27, 80, tr("save"), this::saveNew);
+        saveNew.active = !draft.isBlank();
+        var nameBox = input(left, 28, listWidth - 85, "new", draft, value -> {
+            draft = value;
+            saveNew.active = !draft.isBlank();
+            status = CommonComponents.EMPTY;
+        });
+        nameBox.setMaxLength(FileUtil.maxPresetNameLength());
+        button(right - 80, height - 25, 80, CommonComponents.GUI_DONE, this::onClose);
 
-        addRenderableWidget(
-                new Button.Builder(CommonComponents.GUI_DONE,
-                        (button) -> onClose()
-                )
-                .pos(width / 2 - 75,this.height - 25)
-                .size(150, 20)
-                .build()
-        );
+        rows = Math.max(1, (height - 97) / 23);
+        try {
+            var names = FileUtil.presets();
+            empty = names.isEmpty();
+            pager(left, names.size());
+            int nameWidth = Math.max(20, listWidth - 174 - 12 - font.width("99. ") - font.width(" · " + tr("readonly").getString()));
+            for (int i = 0; i < rows && page * rows + i < names.size(); i++) {
+                int index = page * rows + i;
+                String name = names.get(index);
+                int y = 52 + i * 23;
+                boolean locked;
+                try {
+                    locked = FileUtil.readOnly(name);
+                } catch (IOException ex) {
+                    failure(ex);
+                    locked = true;
+                }
+                boolean active = false;
+                try {
+                    active = FileUtil.isActive(minecraft.options, name);
+                } catch (IOException ex) {
+                    LogUtils.getLogger().warn("Cannot read preset {} while checking active state", name, ex);
+                }
+                String suffix = locked ? " · " + tr("readonly").getString() : "";
+                var label = Component.literal((index + 1) + ". " + fitName(name, nameWidth) + suffix);
+                var select = button(left, y, listWidth - 174, label, () -> {
+                    draft = name;
+                    rebuildWidgets();
+                });
+                if (active) select.setLabelTextColor(ACTIVE_COLOR);
+                var tip = Component.literal(name);
+                if (active) tip.append("\n").append(tr("active"));
+                if (locked) tip.append("\n").append(tr("readonly_hint"));
+                select.setTooltip(Tooltip.create(tip));
 
-
-        newPresetNameEditBox = addWidget(
-                new EditBox(
-                        font,
-                        uiLeft + 1,
-                        uiTop,
-                        uiWidth - 100 - 10,
-                        20,
-                        Component.literal("new preset name")
-                )
-        );
-
-        saveNewPresetButton = addRenderableWidget(
-                new Button.Builder(
-                        Component.literal("Save preset"),
-                        (button) -> savePreset(newPresetNameEditBox.getValue())
-                )
-                .pos(newPresetNameEditBox.getX() + newPresetNameEditBox.getWidth() + 10, uiTop)
-                .size(100, 20)
-                .build()
-        );
-
-
-
-        KeyPresetOptionsList = addWidget(new KeyPresetOptionsList(
-                this,
-                minecraft,
-                options,
-                uiLeft,
-                uiTop + 30,
-                uiWidth,
-                uiHeight - 30
-        ));
-
+                button(right - 170, y, 54, tr("load"), () -> {
+                    if (perform(() -> FileUtil.load(minecraft.options, name), tr("loaded", name))) {
+                        rebuildWidgets();
+                    }
+                });
+                button(right - 112, y, 54, tr("save"), () -> confirm(tr("overwrite", name), () ->
+                        perform(() -> FileUtil.save(minecraft.options, name, true), tr("saved", name)))).active = !locked;
+                button(right - 54, y, 54, tr("delete"), () -> confirm(tr("remove", name), () ->
+                        perform(() -> FileUtil.delete(name), tr("deleted", name)))).active = !locked;
+            }
+        } catch (IOException ex) {
+            failure(ex);
+        }
     }
 
-    @Override
-    protected void addOptions() {
-
-    }
-
-    public void savePreset(String name){
-
-        name = FileUtil.sanitizeString(name);
-
-        if(name.isBlank()){
+    private void saveNew() {
+        String name = draft.strip();
+        if (!FileUtil.isValidPresetName(name)) {
+            status = tr("invalid_name");
+            statusColor = ERROR_COLOR;
             return;
         }
-
         try {
-            FileUtil.savePreset(options, name);
-        }catch (Exception ex) {
-            throw new RuntimeException(ex);
+            if (FileUtil.readOnly(name)) {
+                status = tr("readonly_error", name);
+                statusColor = ERROR_COLOR;
+                return;
+            }
+            if (FileUtil.presetExists(name)) {
+                confirm(tr("overwrite", name), () -> save(name, true));
+                return;
+            }
+        } catch (IOException ex) {
+            failure(ex);
+            return;
         }
-
-        rebuildWidgets();
+        save(name, false);
     }
 
-    public void deletePreset(String name){
+    private void save(String name, boolean overwrite) {
+        if (perform(() -> FileUtil.save(minecraft.options, name, overwrite), tr("saved", name))) {
+            draft = "";
+            rebuildWidgets();
+        }
+    }
 
+    private String fitName(String name, int width) {
+        if (font.width(name) <= width) return name;
+        String ellipsis = "…";
+        return font.plainSubstrByWidth(name, Math.max(0, width - font.width(ellipsis))) + ellipsis;
+    }
+
+    private interface Operation { void run() throws IOException; }
+
+    private boolean perform(Operation operation, Component success) {
         try {
-            FileUtil.deletePreset(name);
-        }catch (Exception ex) {
-            throw new RuntimeException(ex);
-        }
-
-        rebuildWidgets();
-    }
-
-    public void loadPreset(String name){
-
-        try {
-            FileUtil.loadPreset(options, name);
-        }catch (Exception ex) {
-            throw new RuntimeException(ex);
-        }
-
-        rebuildWidgets();
-    }
-
-    public void unbindAll(){
-        for(KeyMapping keymapping : this.options.keyMappings) {
-            keymapping.setKeyModifierAndCode(KeyModifier.NONE,InputConstants.UNKNOWN);
-            this.options.setKey(keymapping, InputConstants.UNKNOWN);
-        }
-        options.save();
-        KeyMapping.resetMapping();
-        rebuildWidgets();
-    }
-
-    public void resetAll(){
-        for(KeyMapping keymapping : this.options.keyMappings) {
-            keymapping.setToDefault();
-            options.setKey(keymapping, keymapping.getDefaultKey());
-        }
-        options.save();
-        KeyMapping.resetMapping();
-        rebuildWidgets();
-    }
-
-    @Override
-    public void setFocused(@Nullable GuiEventListener p_94677_) {
-        var currentFocused = getFocused();
-        if(currentFocused instanceof EditBox editBox && !currentFocused.equals(p_94677_)){
-            editBox.setFocused(false);
-        }
-        super.setFocused(p_94677_);
-    }
-
-    @Override
-    public void render(GuiGraphics guiGraphics, int mouseX, int mouseY, float p_193994_) {
-        this.renderBackground(guiGraphics, mouseX, mouseY, p_193994_);
-
-        guiGraphics.drawCenteredString(this.font, this.title, this.width / 2, 16, 16777215);
-
-        saveNewPresetButton.render(guiGraphics, mouseX, mouseY, p_193994_);
-        newPresetNameEditBox.render(guiGraphics, mouseX, mouseY, p_193994_);
-
-        if(this.newPresetNameEditBox.getValue().isEmpty()){
-            guiGraphics.drawString(
-                    font,
-                    Component.literal("Preset name"),
-                    newPresetNameEditBox.getX() + 4,
-                    newPresetNameEditBox.getY() + 6,
-                    Color.darkGray.getRGB()
-            );
-        }
-
-        KeyPresetOptionsList.render(guiGraphics, mouseX, mouseY, p_193994_);
-
-        super.render(guiGraphics, mouseX, mouseY, p_193994_);
-    }
-
-    public boolean isPresetActive(KeybindingPreset keybindingPreset){
-
-        if(options.keyMappings.length != keybindingPreset.getLines().size()){
+            operation.run();
+            status = success;
+            statusColor = SUCCESS_COLOR;
+            return true;
+        } catch (IOException ex) {
+            failure(ex);
             return false;
         }
-
-        for(var keymapping : options.keyMappings){
-
-            KeyModifier presetKeyModifier = KeyModifier.NONE;
-
-            String mappingName = keymapping.getName();
-
-            var presetItem = keybindingPreset.getLines().stream().filter(x -> x.startsWith(mappingName + ":")).toList().stream().findFirst().orElse(null);
-            if(presetItem == null){
-                return false;
-            }
-            var split = presetItem.split(":");
-            if(split.length < 2){
-                return false;
-            }
-
-            InputConstants.Key presetKey = InputConstants.getKey(split[1]);
-
-            if(split.length == 3){
-                presetKeyModifier = KeyModifier.valueFromString(split[2]);
-            }
-
-            if(
-                    !presetKey.equals(keymapping.getKey())
-                            ||
-                            presetKeyModifier != keymapping.getKeyModifier()
-            ){
-                return false;
-            }
-
-
-        }
-        return true;
-
-
     }
 
-    public boolean hasNonDefaultBindings(){
-        for(KeyMapping keymapping : this.options.keyMappings) {
-            if (!keymapping.isDefault()) {
-                return  true;
-            }
-        }
-        return false;
+    private void failure(IOException ex) {
+        status = tr("error");
+        statusColor = ERROR_COLOR;
+        LogUtils.getLogger().warn("Preset operation failed", ex);
     }
 
-    public boolean hasBoundBindings(){
-        for(KeyMapping keymapping : this.options.keyMappings) {
-            if (!keymapping.isUnbound()) {
-                return  true;
-            }
+    @Override
+    public void extractRenderState(GuiGraphicsExtractor g, int x, int y, float delta) {
+        super.extractRenderState(g, x, y, delta);
+        g.centeredText(font, title, width / 2, 10, -1);
+        if (empty) {
+            g.centeredText(font, tr("no_presets"), width / 2, 64, 0xffa0a0a0);
         }
-        return false;
+        g.centeredText(font, status, width / 2, height - 39, statusColor);
     }
-
 }
