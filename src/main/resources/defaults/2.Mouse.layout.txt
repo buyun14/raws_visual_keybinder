@@ -1,0 +1,5 @@
+key.mouse.left;0;16;wide
+key.mouse.middle;64;0;wide
+key.mouse.right;128;16;wide
+key.mouse.5;32;37;wide
+key.mouse.4;64;53;wide
